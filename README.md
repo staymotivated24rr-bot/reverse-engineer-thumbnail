@@ -102,7 +102,7 @@ The workspace-confined stdio adapter exposes the same bounded core primitives to
 
 - Full tree inventory of upstream REA: all 11,747 archive files hashed; selected architecture/source/tests examined in detail. This is not a claim of fully reading all nearly four million physical lines.
 - Synthetic stress test: 500 full-size files including 15 exact duplicate occurrences and five malformed images; 495 readable, 480 unique, 31 review sheets; three actual JPEG renders. None counted as real competitor visual reviews.
-- Real-asset proof: a public-domain photograph of a Roman copy of Plato's portrait, layered into an independent original design (full and mobile size reviewed). Actual reference corpus from the user has not yet been supplied.
+- Real-asset proof: a public-domain photograph of a Roman copy of Plato's portrait, layered into an independent original design (full and mobile size reviewed). The initial engineering tests used synthetic fixtures; the separately [collected reference dataset](references/README.md) has since been added with confirmed public-sharing permission.
 - Regression tests for evidence, coverage, duplicate/failure handling, compositing, output-reference exclusions, 4K, command integration and MCP.
 
 Detailed architecture: [REA-ARCHITECTURE.md](docs/REA-ARCHITECTURE.md).
@@ -111,4 +111,4 @@ Detailed architecture: [REA-ARCHITECTURE.md](docs/REA-ARCHITECTURE.md).
 python -m unittest discover -s tests -v
 ```
 
-All references, credentials, sourced imagery, user data and generated outputs remain local unless explicitly authorized. The code repository does not contain any competitor thumbnail images or the user's project media.
+All references, credentials, sourced imagery, user data and generated outputs remain local unless explicitly authorized. The public repository includes the specifically authorized 420-image [reference collection](references/README.md); private generated output, credentials and research runs are excluded.
