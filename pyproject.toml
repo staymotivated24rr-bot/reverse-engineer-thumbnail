@@ -1,6 +1,6 @@
 [project]
 name = "reverse-engineer-thumbnail"
-version = "0.1.0"
+version = "2.0.0"
 description = "Evidence-first local visual research and original thumbnail design"
 requires-python = ">=3.12"
 dependencies = ["Pillow>=10.3", "numpy>=1.26"]

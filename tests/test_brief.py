@@ -108,5 +108,82 @@ class BriefTests(unittest.TestCase):
             build_brief([{}],"Mind","Truth")
 
 
+    def test_v2_retrieval_uses_actual_topic_regions_and_distinct_mechanisms(self):
+        records = [visual(.2 + i*.1, digest=chr(97+i)*64) for i in range(5)]
+        notes = [
+            {"image_sha256": "a"*64, "regions": [
+                {"bbox":[.1,.1,.7,.8],"category":"subject","literal_content":"A hand closes a notification-filled phone at the desk to overcome distraction",
+                 "tags":["phone-user","hand-action","notification-badges"]}], "unknown":[]},
+            {"image_sha256": "b"*64, "regions": [
+                {"bbox":[0,0,1,1],"category":"composition","literal_content":"Split screen comparison between two visual states",
+                 "tags":["split-screen","comparison"]}], "unknown":[]},
+            {"image_sha256": "c"*64, "regions": [
+                {"bbox":[.3,.2,.4,.6],"category":"graphics","literal_content":"Tiny person inside huge labyrinth with a visible path",
+                 "tags":["tiny-figure","maze","perspective-depth"]}], "unknown":[]},
+            {"image_sha256": "d"*64, "regions": [
+                {"bbox":[.2,.3,.6,.6],"category":"subject","literal_content":"Optical lens focuses scattered light into a single beam of attention",
+                 "tags":["lens","light-rays","macro-object"]}], "unknown":[]},
+            {"image_sha256": "e"*64, "regions": [
+                {"bbox":[0,0,1,1],"category":"background","literal_content":"Dense busy crowd on a black background",
+                 "tags":["crowd","dark-background"]}], "unknown":[]},
+        ]
+        brief = build_brief(records,"How to overcome distractions and stay disciplined","PROTECT YOUR ATTENTION",notes)
+        self.assertEqual(brief["style_retrieval"]["theme"],"attention")
+        self.assertEqual(brief["style_retrieval"]["annotated_images_available_for_retrieval"],5)
+        self.assertEqual(len(brief["concepts"]),3)
+        directions = brief["creative_directions"]
+        self.assertGreaterEqual(len(directions),3)
+        self.assertEqual(len({d["direction_id"] for d in directions}),len(directions))
+        self.assertEqual(len({d["art_direction"]["story_event"] for d in directions}),len(directions))
+        ids = {r["evidence_id"] for r in records}
+        for direction in directions:
+            self.assertLessEqual(len(direction["reference_hits"]),4)
+            for hit in direction["reference_hits"]:
+                self.assertIn(hit["evidence_id"],ids)
+                self.assertIn(hit["image_sha256"],{r["source"]["sha256"] for r in records})
+                self.assertLessEqual(len(hit["matched_regions"]),2)
+                if hit["image_sha256"] == "b"*64:
+                    self.assertNotIn("screen",hit["related_topic_terms"])
+            self.assertIn("anti_generic",direction["art_direction"])
+        doc = next(d for d in directions if d["direction_id"]=="documentary-action")
+        self.assertEqual(doc["reference_hits"][0]["image_sha256"],"a"*64)
+        self.assertIn("distraction",doc["reference_hits"][0]["direct_topic_terms"])
+        self.assertNotIn("minimal-symbol",{d["direction_id"] for d in directions})
+        self.assertTrue(all(d["reference_hits"] for d in directions))
+
+    def test_v2_retrieval_changes_topic_and_marks_unmatched(self):
+        record=visual(.2)
+        note={"image_sha256":"a"*64,"regions":[{"category":"subject","bbox":[0,0,1,1],
+              "literal_content":"A gold hourglass standing next to a luminous optical lens",
+              "tags":["hourglass","lens","macro-object"]}],"unknown":[]}
+        time_brief=build_brief([record],"Time and mortality","TIME RUNS OUT",[note])
+        focus_brief=build_brief([record],"Attention and discipline","PROTECT YOUR ATTENTION",[note])
+        t=next(d for d in time_brief["creative_directions"] if d["direction_id"]=="object-event")
+        f=next(d for d in focus_brief["creative_directions"] if d["direction_id"]=="object-event")
+        self.assertEqual(time_brief["style_retrieval"]["theme"],"time")
+        self.assertEqual(focus_brief["style_retrieval"]["theme"],"attention")
+        self.assertEqual(t["art_direction"]["scene_preset"],"hourglass")
+        self.assertNotIn("scene_preset",f["art_direction"])
+        self.assertNotEqual(t["art_direction"]["story_event"],f["art_direction"]["story_event"])
+        fallback=build_brief([record],"Mystery","TRUTH")
+        self.assertEqual(fallback["creative_directions"],[])
+        self.assertTrue(all(c["reference_hits"]==[] and "no matched" in c["retrieval_status"]
+                            for c in fallback["concepts"]))
+
+
+    def test_v2_negated_object_does_not_count_as_positive_topic_hit(self):
+        record = visual(.3)
+        note = {"image_sha256":"a"*64,"regions":[
+            {"category":"background","bbox":[0,0,1,1],
+             "literal_content":"Pure white negative space field; no literal phone depicted.",
+             "tags":["negative-space","no-phone"]}], "unknown":[]}
+        b = build_brief([record],"Attention and distractions","FOCUS", [note])
+        minimal = next(d for d in b["creative_directions"] if d["direction_id"]=="minimal-symbol")
+        hit = minimal["reference_hits"][0]
+        self.assertNotIn("phone",hit["related_topic_terms"])
+        self.assertEqual(minimal["retrieval_status"],"visual mechanism only")
+        self.assertIn("no literal phone",hit["matched_regions"][0]["literal_excerpt"])
+
+
 if __name__=="__main__":
     unittest.main()

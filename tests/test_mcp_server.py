@@ -68,7 +68,7 @@ class McpTests(unittest.TestCase):
         self.assertEqual([r["id"] for r in results], [1, 2, 3, 4, 5])
         self.assertEqual(results[0]["result"]["protocolVersion"], LEGACY)
         names = {t["name"] for t in results[1]["result"]["tools"]}
-        self.assertTrue({"inspect", "corpus", "review", "annotations", "patterns", "semantics", "performance", "brief", "render", "quality", "verify"} <= names)
+        self.assertTrue({"inspect", "corpus", "review", "annotations", "patterns", "semantics", "performance", "brief", "render", "quality", "verify", "studio-plan", "compose", "batch-quality"} <= names)
         self.assertEqual(results[2]["result"], {})
         inspect = results[3]["result"]["structuredContent"]
         self.assertFalse(results[3]["result"]["isError"], inspect)
@@ -160,6 +160,38 @@ class McpTests(unittest.TestCase):
         quality = json.loads((self.workspace / "quality.json").read_text(encoding="utf-8"))
         self.assertEqual(quality["operation"], "quality")
         self.assertEqual(quality["observations"]["render_binding"]["status"], "bound")
+
+    def test_v2_studio_and_nested_path_confinement(self):
+        # Synthetic fixture notes for software verification, not audience evidence.
+        from PIL import ImageDraw
+        artwork=Image.new("RGB",(160,90),"#dad9ce")
+        draw=ImageDraw.Draw(artwork)
+        draw.rectangle((5,12,55,80),fill="#0d1118")
+        draw.rectangle((75,12,150,78),fill="white")
+        artwork.save(self.image)
+        digest=hashlib.sha256(self.image.read_bytes()).hexdigest()
+        (self.workspace/"fixture-notes.json").write_text(json.dumps([{
+            "image_sha256":digest,"regions":[{"category":"subject","bbox":[0,0,1,1],
+            "literal_content":"Black phone beside white notebook on desk; a physical contrast between stopped distraction and a task",
+            "tags":["phone","notebook","physical-object","distraction","contrast"]}],"unknown":["Synthetic test notes only"]}]),encoding="utf-8")
+        (self.workspace/"unsafe-manifest.json").write_text(json.dumps({"candidates":[{"path":"../private.jpg"},{"path":"sample.png"}]}),encoding="utf-8")
+        results=self.server(legacy_init()+[
+            invoke(2,"inspect",image="sample.png",out="measured.json"),
+            invoke(3,"annotations",evidence=["measured.json"],input="fixture-notes.json",out="ann.json"),
+            invoke(4,"brief",topic="Overcome phone distraction and stay disciplined",title="CHOOSE FOCUS",
+                   evidence=["measured.json"],annotations="ann.json",out="brief.json"),
+            invoke(5,"studio-plan",brief="brief.json",count=1,out="studio.json"),
+            invoke(6,"batch-quality",manifest="unsafe-manifest.json",evidence=["measured.json"],out="batch.json",require_studio=True),
+            invoke(7,"batch-quality",manifest="unsafe-manifest.json",evidence=["measured.json"],out="batch2.json",require_studio="true"),
+        ])
+        for reply in results[1:4]:
+            self.assertFalse(reply["result"]["isError"],reply)
+        self.assertTrue((self.workspace/"studio.json").is_file())
+        self.assertIn(results[4]["result"]["structuredContent"].get("disposition"), ("actionable_hypotheses","insufficient_specific_evidence"))
+        self.assertTrue(results[5]["result"]["isError"],results[5])
+        self.assertTrue(results[6]["result"]["isError"],results[6])
+        self.assertFalse((self.workspace/"batch.json").exists())
+        self.assertFalse((self.workspace/"batch2.json").exists())
 
     def test_semantic_and_performance_tools(self):
         sha = hashlib.sha256(self.image.read_bytes()).hexdigest()

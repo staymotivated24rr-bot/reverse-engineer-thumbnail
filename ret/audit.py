@@ -20,7 +20,7 @@ from .evidence import (make_evidence, verify_evidence, _validate_local_path_synt
 
 _HASH = re.compile(r"[0-9a-f]{64}")
 _REFERENCE_OPS = {"inspect", "inspect-image", "corpus"}
-_SUPPORTED = _REFERENCE_OPS | {"compare", "annotations", "brief", "render", "patterns", "quality", "semantics", "performance", "dedup"}
+_SUPPORTED = _REFERENCE_OPS | {"compare", "annotations", "brief", "render", "patterns", "quality", "semantics", "performance", "dedup", "studio-plan"}
 _COVERAGE_FIELDS = (
     "reference_count", "duplicate_reference_count", "candidate_reference_count",
     "failed_image_count", "source_failures", "expected_image_count",
@@ -82,6 +82,8 @@ def _source_fingerprints(record):
         yield source.get("output_sha256"), "render-output"
         if "recipe_sha256" in source:
             yield source.get("recipe_sha256"), "render-recipe"
+        if "studio_plan_sha256" in source:
+            yield source.get("studio_plan_sha256"), "render-studio-plan"
         assets = obs.get("asset_records", {})
         if type(assets) is not dict:
             raise ValueError("render asset_records must be an object")
@@ -431,18 +433,42 @@ def audit_records(records: list[dict], sources: dict[str, Path] | None = None) -
                         raise ValueError("brief source metadata does not match its evidence")
                 if seen != set(expected):
                     raise ValueError("brief sources omit a reference parent")
+                if obs.get("supplied_visual_annotations") and not ann_parents:
+                    raise ValueError("brief contains visual notes without its direct annotation parent")
                 if ann_parents:
                     ann = ann_parents[0]
                     if obs.get("supplied_visual_annotations") != ann["observations"].get("annotations"):
                         raise ValueError("brief visual notes differ from direct annotation parent")
                     if set(ann["parents"]) != {p["evidence_id"] for p in reference_parents if p["operation"] in _REFERENCE_OPS}:
                         raise ValueError("brief and annotation parents refer to different reference sets")
+                if "creative_directions" in obs:
+                    from .brief import build_brief
+                    recomputed = build_brief(reference_parents, src["topic"], src["title"],
+                                             ann_parents[0]["observations"]["annotations"] if ann_parents else None)
+                    for field in ("creative_directions", "style_retrieval"):
+                        if recomputed.get(field) != obs.get(field):
+                            raise ValueError("V2 creative directions differ from actual brief reference/annotation replay")
                 brief_records[eid] = bool(ann_parents)
+            elif op == "studio-plan":
+                from .studio import build_studio_plan
+                if types != ["brief"] or src.get("brief_evidence_id") != parents[0]["evidence_id"]:
+                    raise ValueError("studio plan requires its exact brief parent")
+                if build_studio_plan(parents[0], src["count"]) != obs:
+                    raise ValueError("studio plan differs from its brief's concrete visual evidence")
             elif op == "render":
                 render_ids.append(eid)
-                if types != ["brief"]:
-                    raise ValueError("render requires exactly one brief parent")
+                if types not in (["brief"], ["brief", "studio-plan"]):
+                    raise ValueError("render requires one brief and optionally its exact studio plan parent")
                 parent = parents[0]
+                if len(parents) == 2:
+                    from .studio import bind_studio_direction
+                    contract = obs.get("studio_contract", {})
+                    if not _is_hash(src.get("studio_plan_sha256")) or bind_studio_direction(
+                        parent, parents[1], contract.get("direction_id"), contract.get("declared_adaptation")
+                    ) != contract:
+                        raise ValueError("render studio contract does not match its verified plan")
+                elif obs.get("studio_contract") or "studio_plan_sha256" in src:
+                    raise ValueError("render declares a studio contract without its plan parent")
                 if any(obs.get(key) != parent["source"].get(key) for key in ("topic", "title")):
                     raise ValueError("render topic/title do not match its brief")
                 output_name = obs.get("output_name")

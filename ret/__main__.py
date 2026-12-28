@@ -142,6 +142,9 @@ def parser():
     l.add_argument("--asset-root", required=True, type=Path)
     l.add_argument("--out", required=True, type=Path)
     l.add_argument("--record", required=True, type=Path)
+    l.add_argument("--studio-plan", type=Path, help="Bind production candidate to its exact V2 studio plan")
+    l.add_argument("--direction", help="Select a verified studio-plan direction ID")
+    l.add_argument("--art-direction-note", help="Describe how the actual new candidate adapts its direction")
     sem = sub.add_parser("semantics", help="Aggregate explicit visual tags by source and visual family")
     sem.add_argument("--annotations", required=True, type=Path)
     sem.add_argument("--patterns", type=Path)
@@ -156,6 +159,18 @@ def parser():
     du.add_argument("--dhash-threshold", type=int, default=8)
     du.add_argument("--phash-threshold", type=int, default=10)
     du.add_argument("--out", required=True, type=Path)
+    st = sub.add_parser("studio-plan", help="Plan original detailed artwork from an evidence-backed V2 brief")
+    st.add_argument("--brief", type=Path, required=True)
+    st.add_argument("--count", type=int, default=3)
+    st.add_argument("--out", type=Path, required=True)
+    bq = sub.add_parser("batch-quality", help="Review actual candidates, previews, and independent editorial observations")
+    bq.add_argument("--manifest", type=Path, required=True)
+    bq.add_argument("--evidence", nargs="+", type=Path, required=True)
+    bq.add_argument("--visual-reviews", type=Path)
+    bq.add_argument("--batch-review", type=Path)
+    bq.add_argument("--source-map", type=Path, help="Exact SHA-to-local-path mapping for strict V2 source verification")
+    bq.add_argument("--require-studio", action="store_true", help="Require verified candidate-specific V2 plans and complete reference graph")
+    bq.add_argument("--out", type=Path, required=True)
     sub.add_parser("doctor", help="Check local dependency availability")
     return p
 
@@ -218,7 +233,8 @@ def generate(args):
         result = render_thumbnail(path, args.topic, args.title, brief_data,
                                   args.subject, args.background, args.font, variant, args.width)
         result = dict(result)
-        result.update({"output_name":path.name,"draft_only":draft_only,"candidate_pending_review":True})
+        result.update({"output_name":path.name,"draft_only":draft_only,"candidate_pending_review":True,
+                       "artwork_level":"rapid_layout_sketch","production_ready":False,"requires_studio_plan":True})
         source = {"output_sha256": sha_file(path), "name": path.name}
         record = make_evidence("render", source, result,
             ["Render is a candidate, not proof of audience preference or license."], [brief["evidence_id"]])
@@ -235,6 +251,7 @@ def generate(args):
         renders.append({"image":path.name,"sha256":source["output_sha256"],"evidence_id":record["evidence_id"],
             "quality_evidence_id":qrecord["evidence_id"],"technical_failure_count":quality["technical_failure_count"],"previews":previews})
     manifest={"status":"candidate_images_rendered","candidate_pending_review":True,
+        "artwork_level":"rapid_layout_sketch","production_ready":False,"requires_studio_plan":True,
         "output_dir":str(out),"corpus_evidence_id":corpus["evidence_id"],
         "brief_evidence_id":brief["evidence_id"],"visual_review_structurally_complete":bool(report and report["complete"]),
         "draft_only":draft_only,"thumbnails":renders,
@@ -350,6 +367,103 @@ def run(args):
         result = summarize_tags(ann, pat)
         record = make_evidence("semantics", {"annotation_evidence_id": ann["evidence_id"]}, result, result["limitations"],
             [ann["evidence_id"]] + ([pat["evidence_id"]] if pat else []))
+    elif args.cmd == "studio-plan":
+        from .studio import build_studio_plan
+        brief = read_evidence(args.brief)
+        result = build_studio_plan(brief, args.count)
+        record = make_evidence("studio-plan", {"brief_evidence_id": brief["evidence_id"], "count": args.count}, result,
+            ["A plan is only a hypothesis, not generated art or evidence of creative success."], [brief["evidence_id"]])
+    elif args.cmd == "batch-quality":
+        from .batch_quality import review_batch, MAX_BATCH
+        records = [read_evidence(p) for p in args.evidence]
+        manifest = input_json(args.manifest)
+        candidates = manifest["candidates"]
+        if not isinstance(candidates, list) or not 2 <= len(candidates) <= MAX_BATCH:
+            raise ValueError(f"Manifest must contain 2 through {MAX_BATCH} candidates")
+        parent = args.manifest.resolve().parent
+        candidate_records = []
+        for row in candidates:
+            if not isinstance(row, dict):
+                raise ValueError("Each manifest candidate must be an object")
+            record_paths = {}
+            for field in ("path", "preview_320", "preview_160", "render_record", "brief", "studio_plan"):
+                if row.get(field) is None:
+                    continue
+                rel = Path(row[field])
+                if rel.is_absolute() or rel.drive or ".." in rel.parts:
+                    raise ValueError("Candidate paths must be relative to the manifest directory")
+                path = guard_path(parent / rel).resolve(strict=True)
+                if not path.is_relative_to(parent):
+                    raise ValueError("Candidate path escapes manifest directory")
+                if field in ("render_record", "brief", "studio_plan"):
+                    value = read_evidence(path)
+                    record_paths[field] = path
+                    row[field] = value
+                    candidate_records.append(value)
+                else:
+                    row[field] = path
+            brief = row.pop("brief", None)
+            plan = row.pop("studio_plan", None)
+            if args.require_studio:
+                if not brief or not plan or not row.get("render_record"):
+                    raise ValueError("V2 manifest candidate requires brief, studio_plan and render_record")
+                from .studio import bind_studio_direction
+                render = row["render_record"]
+                contract = render["observations"].get("studio_contract", {})
+                if render["operation"] != "render" or not isinstance(contract, dict):
+                    raise ValueError("V2 candidate does not provide valid render evidence and contract")
+                if render["parents"] != [brief["evidence_id"], plan["evidence_id"]] or render["source"].get(
+                    "studio_plan_sha256") != sha_file(record_paths["studio_plan"]):
+                    raise ValueError("V2 manifest render does not bind the actual brief and studio plan")
+                if bind_studio_direction(brief, plan, contract.get("direction_id"), contract.get("declared_adaptation")) != contract:
+                    raise ValueError("V2 manifest render has invalid studio contract")
+        visual = input_json(args.visual_reviews) if args.visual_reviews else None
+        batch = input_json(args.batch_review) if args.batch_review else None
+        result = review_batch(candidates, records, visual, batch, require_studio=args.require_studio)
+        if args.source_map and not args.require_studio:
+            raise ValueError("--source-map is supported with --require-studio")
+        if args.require_studio:
+            topics = {" ".join(r["observations"].get("topic", "").split()).casefold()
+                      for r in candidate_records if r["operation"] == "render"}
+            if len(topics) != 1 or not next(iter(topics), ""):
+                result["blocking_reasons"].append({"reason":"V2 candidate selection must refer to the same topic"})
+                result["disposition"] = "blocked"
+            from .audit import audit_records
+            source_map = None
+            if args.source_map:
+                declared = input_json(args.source_map)
+                if not isinstance(declared, dict) or len(declared) > 5000 or any(not isinstance(v, str) for v in declared.values()):
+                    raise ValueError("Source map must be a bounded digest-to-path object")
+                source_map = {k: Path(v) for k, v in declared.items()}
+            chain = audit_records(list({r["evidence_id"]: r for r in records + candidate_records}.values()), source_map)
+            result["studio_source_verification_complete"] = chain["source_verification_complete"]
+            if not chain["source_verification_complete"]:
+                mismatch = any(c["status"] in {"stale", "unavailable", "error"} for c in chain.get("source_checks", []))
+                if mismatch:
+                    result["blocking_reasons"].append({"reason":"Actual source file bytes stale or unreadable"})
+                    result["disposition"] = "blocked"
+                else:
+                    result["incomplete_reasons"].append({"reason":"Strict V2 source verification requires a complete --source-map and matching files"})
+                    if result["disposition"] != "blocked":
+                        result["disposition"] = "needs_review"
+            result["studio_graph_complete"] = chain["graph_complete"]
+            result["studio_annotation_coverage_complete"] = chain["annotation_coverage_complete"]
+            candidate_render_ids = {r["evidence_id"] for r in candidate_records if r["operation"] == "render"}
+            covered_render_ids = {r["evidence_id"] for r in chain.get("render_coverage", [])
+                if r.get("annotation_coverage_complete")}
+            result["studio_all_candidate_renders_covered"] = candidate_render_ids == covered_render_ids
+            if not chain["graph_complete"] or not chain["annotation_coverage_complete"] or candidate_render_ids != covered_render_ids:
+                result["blocking_reasons"].append({"reason":"V2 reference/annotation/brief/studio/render graph incomplete for one or more candidates"})
+                result["disposition"] = "blocked"
+        source = {"manifest_sha256": sha_file(args.manifest)}
+        if args.visual_reviews:
+            source["reviews_sha256"] = sha_file(args.visual_reviews)
+        if args.batch_review:
+            source["batch_review_sha256"] = sha_file(args.batch_review)
+        if args.source_map:
+            source["source_map_sha256"] = sha_file(args.source_map)
+        record = make_evidence("batch-quality", source, result, result["limitations"],
+            sorted({r["evidence_id"] for r in records + candidate_records}))
     elif args.cmd == "quality":
         from .quality import review_candidate
         records = [read_evidence(p) for p in args.evidence]
@@ -369,9 +483,22 @@ def run(args):
         recipe = input_json(args.recipe,1024*1024)
         if any(recipe.get(k) != brief["source"].get(k) for k in ("topic","title")):
             raise ValueError("Recipe topic/title must match the brief")
+        contract = None
+        studio = None
+        studio_args = (args.studio_plan, args.direction, args.art_direction_note)
+        if any(studio_args):
+            if not all(studio_args):
+                raise ValueError("Supply studio-plan, direction, and art-direction-note together")
+            from .studio import bind_studio_direction
+            studio = read_evidence(args.studio_plan)
+            contract = bind_studio_direction(brief, studio, args.direction, args.art_direction_note)
         result = render_recipe(recipe, args.asset_root, args.out, brief["observations"])
         source = {"output_sha256": sha_file(args.out), "name": args.out.name, "recipe_sha256": sha_file(args.recipe)}
-        record = make_evidence("render", source, result, result["limitations"], [brief["evidence_id"]])
+        if contract:
+            result["studio_contract"] = contract
+            source["studio_plan_sha256"] = sha_file(args.studio_plan)
+        record = make_evidence("render", source, result, result["limitations"],
+                               [brief["evidence_id"]] + ([studio["evidence_id"]] if studio else []))
         write_evidence(args.record, record)
         emit({"image": str(args.out), "record": str(args.record), "sha256": source["output_sha256"], "evidence_id": record["evidence_id"]})
         return 0
@@ -390,6 +517,7 @@ def run(args):
         source = {"output_sha256": sha_file(args.out), "name": args.out.name}
         result = dict(result)
         result["output_name"] = args.out.name
+        result.update({"artwork_level":"rapid_layout_sketch","production_ready":False,"requires_studio_plan":True})
         record = make_evidence("render", source, result, ["Rendered locally. This is not evidence of audience preference."], [brief["evidence_id"]])
         if args.record:
             write_evidence(args.record, record)
@@ -411,7 +539,14 @@ def run(args):
     if args.cmd == "quality":
         summary["technical_failure_count"]=obs.get("technical_failure_count")
         summary["unknown_check_count"]=obs.get("unknown_check_count")
+    if args.cmd in ("studio-plan", "batch-quality"):
+        summary["disposition"] = obs.get("disposition")
+        summary["candidate_count"] = obs.get("candidate_count", obs.get("planned_count"))
     emit(summary)
+    if args.cmd == "batch-quality":
+        return 0 if obs.get("disposition") == "eligible_for_editorial_selection" else 2
+    if args.cmd == "studio-plan":
+        return 0 if obs.get("disposition") == "actionable_hypotheses" else 2
     return 2 if args.cmd == "quality" and obs.get("technical_failure_count",0)>0 else 0
 
 

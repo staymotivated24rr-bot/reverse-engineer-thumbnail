@@ -92,9 +92,19 @@ TOOLS = [
           ["annotations", "out"], {"annotations": _PATH, "patterns": _PATH, "out": _PATH}),
     _tool("performance", "Describe matched public-view cohorts, with optional pattern and annotation evidence; never predicts CTR.",
           ["corpus", "out"], {"corpus": _PATH, "patterns": _PATH, "annotations": _PATH, "out": _PATH}),
-    _tool("brief", "Create three original reference-informed design concepts; input visual notes are evidence.",
+    _tool("brief", "Create evidence-linked visual directions and draft concepts; input visual notes are evidence.",
           ["topic", "title", "evidence", "out"], {"topic": _TEXT, "title": _TEXT,
               "evidence": _PATHS, "annotations": _PATH, "out": _PATH}),
+    _tool("studio-plan", "Plan detailed original visual artwork from a verified V2 brief; does not generate artwork.",
+          ["brief", "out"], {"brief": _PATH, "count": _integer(1, 10, 3), "out": _PATH}),
+    _tool("compose", "Compose a bespoke local layer recipe, optionally binding a verified V2 studio direction.",
+          ["recipe", "brief", "asset_root", "out", "record"], {"recipe": _PATH, "brief": _PATH,
+              "asset_root": _PATH, "out": _PATH, "record": _PATH, "studio_plan": _PATH,
+              "direction": _TEXT, "art_direction_note": {"type": "string", "minLength": 1, "maxLength": 2000}}),
+    _tool("batch-quality", "Check actual V2 candidates, previews and independent review records; not publication approval.",
+          ["manifest", "evidence", "out"], {"manifest": _PATH, "evidence": _PATHS, "out": _PATH,
+              "visual_reviews": _PATH, "batch_review": _PATH, "source_map": _PATH,
+              "require_studio": {"type":"boolean", "default":True}}),
     _tool("render", "Create an original local JPEG and new evidence record; optional rights-cleared assets.",
           ["topic", "title", "brief", "out", "record"], {"topic": _TEXT, "title": _TEXT,
               "brief": _PATH, "subject": _PATH, "background": _PATH, "font": _PATH,
@@ -117,6 +127,10 @@ _PATH_FIELDS = {
     "semantics": {"annotations": "file", "patterns": "file", "out": "new_file"},
     "performance": {"corpus": "file", "patterns": "file", "annotations": "file", "out": "new_file"},
     "brief": {"evidence": "files", "annotations": "file", "out": "new_file"},
+    "studio-plan": {"brief": "file", "out": "new_file"},
+    "compose": {"recipe":"file", "brief":"file", "asset_root":"dir", "out":"new_file", "record":"new_file", "studio_plan":"file"},
+    "batch-quality": {"manifest":"file", "evidence":"files", "out":"new_file",
+                      "visual_reviews":"file", "batch_review":"file", "source_map":"file"},
     "render": {"brief": "file", "subject": "file", "background": "file", "font": "file",
                "out": "new_file", "record": "new_file"},
     "quality": {"image": "file", "evidence": "files", "render_record": "file", "out": "new_file"},
@@ -188,6 +202,9 @@ def _schema_value(definition, value, name):
         if type(value) is not int or ("enum" in definition and value not in definition["enum"]) or (
                 "enum" not in definition and not definition["minimum"] <= value <= definition["maximum"]):
             raise ValueError(f"{name} must be an integer in the allowed set or range")
+    elif kind == "boolean":
+        if type(value) is not bool:
+            raise ValueError(f"{name} must be boolean")
     elif kind == "array":
         if type(value) is not list or not definition["minItems"] <= len(value) <= definition["maxItems"]:
             raise ValueError(f"{name} must be a bounded nonempty list")
@@ -226,6 +243,44 @@ def _arguments(workspace, name, supplied):
             elif value.is_file():
                 total_input += value.stat().st_size
         result[key] = value
+    if name == "batch-quality":
+        from .batch_quality import MAX_BATCH
+        manifest = read_json_document(result["manifest"], max_bytes=1024*1024)
+        candidates = manifest["candidates"]
+        if not isinstance(candidates, list) or not 2 <= len(candidates) <= MAX_BATCH:
+            raise ValueError("Invalid bounded manifest candidates")
+        seen = set()
+        for item in candidates:
+            if not isinstance(item, dict):
+                raise ValueError("Invalid manifest candidate")
+            for field in ("path", "preview_320", "preview_160", "render_record", "brief", "studio_plan"):
+                if item.get(field) is None:
+                    continue
+                if not isinstance(item[field], str):
+                    raise ValueError("Manifest file paths must be strings")
+                rel = Path(item[field])
+                if rel.is_absolute() or rel.drive or ".." in rel.parts:
+                    raise ValueError("Manifest file path must remain under manifest directory")
+                nested = _path_arg(workspace, str(result["manifest"].parent/rel), "file")
+                if nested not in seen:
+                    total_input += nested.stat().st_size
+                    seen.add(nested)
+        if result.get("source_map"):
+            source_map = read_json_document(result["source_map"], max_bytes=1024*1024)
+            if not isinstance(source_map, dict) or len(source_map) > 5000:
+                raise ValueError("Source map must be a bounded digest-to-path object")
+            for file_name in source_map.values():
+                if not isinstance(file_name, str):
+                    raise ValueError("Source map file paths must be strings")
+                # CLI source maps resolve relative paths from its cwd; normalize
+                # to workspace absolute paths is forbidden because evidence bytes
+                # would change, so MCP accepts only absolute workspace paths.
+                if not Path(file_name).is_absolute():
+                    raise ValueError("MCP source-map paths must be absolute within workspace")
+                nested = _path_arg(workspace, file_name, "file")
+                if nested not in seen:
+                    total_input += nested.stat().st_size
+                    seen.add(nested)
     if total_input > MAX_TOTAL_INPUT_BYTES:
         raise ValueError("Explicit input files exceed the adapter's 128 MiB total limit")
     return argparse.Namespace(**result)
@@ -240,7 +295,7 @@ class _BoundedCapture(io.StringIO):
 
 def _compact(workspace, args, report, code):
     compact = {"operation": args.cmd, "ok": code == 0, "exit_code": code}
-    for key in ("evidence_id", "valid", "source_rechecked", "sha256"):
+    for key in ("evidence_id", "valid", "source_rechecked", "sha256", "disposition", "candidate_count"):
         if key in report:
             compact[key] = report[key]
     for key in ("out", "output_dir", "preview", "record"):

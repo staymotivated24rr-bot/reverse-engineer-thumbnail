@@ -17,6 +17,8 @@ from pathlib import Path, PureWindowsPath
 import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 from .text_rules import validate_english_caption
+from .cinematic import render_scene, grade_image, SCENES
+from .evidence import _validate_local_path_syntax, _assert_local_drive
 
 W, H = 1280, 720
 SIZE = (W, H)
@@ -30,7 +32,12 @@ def _local_path(value):
     if raw.startswith(("//", "\\\\")) or PureWindowsPath(raw).drive.startswith("\\\\"):
         raise ValueError("Remote/UNC paths are not allowed")
     path=Path(value)
+    _validate_local_path_syntax(str(path))
+    _assert_local_drive(path)
+    if os.name=="nt" and any(p.is_symlink() or p.is_junction() for p in (path.absolute(),*path.absolute().parents)):
+        raise ValueError("Use actual local paths, not links")
     resolved=path.resolve()
+    _assert_local_drive(resolved)
     if str(resolved).startswith(("//", "\\\\")):
         raise ValueError("Remote/UNC paths are not allowed")
     return path
@@ -107,16 +114,23 @@ def _colors(brief, variant, group):
     return dark, chroma(accent), chroma(secondary), bool(entries)
 
 
-def _font_path(font, text):
+def _font_path(font, text, variant=0, direction=None):
     if font is not None:
         path = _local_path(font)
         if not path.is_file():
             raise ValueError("Font must be a local readable font file")
         return str(path)
-    candidates = [
-        Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "arialbd.ttf",
-        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
-    ]
+    # Local typography varies with intended direction. User-supplied fonts
+    # remain authoritative; no external font download or redistribution.
+    typography=str((direction or {}).get("typography","")).lower()
+    if "condensed" in typography or "industrial" in typography:
+        preferred="impact.ttf"
+    elif "serif" in typography and "sans" not in typography:
+        preferred="georgiab.ttf"
+    else:
+        preferred=("arialbd.ttf","georgiab.ttf","impact.ttf")[variant]
+    win=Path(os.environ.get("WINDIR","C:/Windows"))/"Fonts"
+    candidates=[win/preferred,win/"arialbd.ttf",Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")]
     for path in candidates:
         if path.is_file():
             return str(path)
@@ -397,6 +411,31 @@ def _lighting(group,hero):
     }
 
 
+def _direction(brief,variant):
+    concepts=brief.get("concepts",[])
+    if isinstance(concepts,list) and variant<len(concepts) and isinstance(concepts[variant],dict):
+        direction=concepts[variant].get("art_direction",{})
+        if isinstance(direction,dict):
+            return direction
+    return {}
+
+
+def _scene_choice(topic,title,direction,variant):
+    explicit=direction.get("scene_preset")
+    if explicit in SCENES:
+        return explicit,"explicit nonhuman preset in creative direction"
+    # Lexical cues are only a transparent creative starting hypothesis, not
+    # scene recognition, proven interpretation, or a reference match.
+    cue=(topic+" "+title).lower()
+    if any(t in cue for t in ("cave","allegory","illusion","shadow","escape")):
+        return ("cavern","prism","hourglass")[variant],"topic lexical cue / alternative scene hypothesis"
+    if any(t in cue for t in ("time","disciplin","habits","focus","procrastinat","distract")):
+        return ("hourglass","prism","cavern")[variant],"topic lexical cue / alternative scene hypothesis"
+    if any(t in cue for t in ("perspectiv","percept","truth","reali","reason","mind")):
+        return ("prism","cavern","hourglass")[variant],"topic lexical cue / alternative scene hypothesis"
+    return ("cavern","prism","hourglass")[variant],"generic procedural draft; topic-specific assets still needed"
+
+
 def render_thumbnail(output, topic, title, brief, subject=None, background=None,
                      font=None, variant=0, width=1280) -> dict:
     """Render one original local JPG, natively at 1280 or 3840 width. No implicit people.
@@ -436,14 +475,32 @@ def render_thumbnail(output, topic, title, brief, subject=None, background=None,
     subject_rect=tuple(round(v*scale) for v in subject_rect)
     text_rect=tuple(round(v*scale) for v in text_rect)
     dark,accent,secondary,observed_palette=_colors(brief,variant,group)
-    image=_atmosphere(dark,accent,secondary,variant,lighting,size)
+    direction=_direction(brief,variant)
+    scene_settings=None
+    scene_selection=None
+    if background_im is None and (subject_im is None or direction.get("scene_preset") in SCENES):
+        preset,scene_selection=_scene_choice(topic,title,direction,variant)
+        rgbhex=lambda c:"#%02x%02x%02x"%tuple(c)
+        spec={"preset":preset,"seed":173+variant*1009,"palette":{"shadow":rgbhex(dark),"light":rgbhex(accent),"accent":rgbhex(secondary)},
+              "focal":[max(.10,min(.90,v)) for v in lighting["hero_center"]],"detail":.88}
+        image,scene_settings=render_scene(size,spec)
+    else:
+        image=_atmosphere(dark,accent,secondary,variant,lighting,size)
     if background_im is not None:
         bg=ImageOps.fit(background_im,size,method=RESAMPLE)
         # Soft overlay blurs only background, not the hero subject.
-        bg=ImageEnhance.Contrast(bg).enhance(lighting["background_contrast"])
-        bg=ImageEnhance.Color(bg).enhance(lighting["background_saturation"])
-        bg=bg.filter(ImageFilter.GaussianBlur(lighting["background_blur_radius"]*scale))
-        bg.putalpha(bg.getchannel("A").point(lambda x: round(x*.55)))
+        background_grade={"contrast":max(.65,min(1.45,lighting["background_contrast"])),
+                          "saturation":max(0,min(1.6,lighting["background_saturation"])),
+                          "exposure":0,"warmth":0,"detail":.16}
+        bg=grade_image(bg,background_grade)
+        # Keep legitimate source artwork recognizable. Blur only a modest
+        # subject-backed backdrop, never obliterate an explicitly supplied
+        # background-only hero composition.
+        if subject_im is not None:
+            bg=bg.filter(ImageFilter.GaussianBlur(min(6,lighting["background_blur_radius"])*scale))
+        assets["background"]["grade"]=background_grade
+        assets["background"]["rendered_bounds"]=[0,0,width,height]
+        bg.putalpha(bg.getchannel("A").point(lambda x:round(x*.90)))
         image.alpha_composite(bg)
     if subject_im is not None:
         if variant==1:
@@ -459,11 +516,14 @@ def render_thumbnail(output, topic, title, brief, subject=None, background=None,
             image.alpha_composite(halo)
         subject_bounds=_place_subject(image,subject_im,subject_rect,accent,lighting)
     else:
-        _abstract_object(image,subject_rect,accent,secondary,variant,lighting)
+        # A supplied artwork or native detailed scene is the hero. Do not
+        # pile an unrelated generic icon on top of it.
+        if scene_settings is None and background_im is None:
+            _abstract_object(image,subject_rect,accent,secondary,variant,lighting)
         subject_bounds=list(subject_rect)
     _panel(image,(text_rect[0]-round(16*scale),text_rect[1]-round(14*scale),text_rect[2]+round(16*scale),text_rect[3]+round(14*scale)),
            opacity=200)
-    font_path=_font_path(font,title)
+    font_path=_font_path(font,title,variant,direction)
     text_layout=_fit_text(image,title.strip(),text_rect,font_path,accent,center=(placement=="center"),variant=variant)
     d=ImageDraw.Draw(image)
     if placement != "center":
@@ -496,6 +556,8 @@ def render_thumbnail(output, topic, title, brief, subject=None, background=None,
         "palette":{"ground":list(dark),"accent":list(accent),"secondary":list(secondary),
                    "uses_reference_palette_statistics":observed_palette, "source_group_id":group.get("group_id")},
         "asset_records":assets,"subject_bounds":subject_bounds,"text":text_layout,
+         "draft_only":True,
+        "scene_settings":scene_settings,"scene_selection":scene_selection,
         "composition_recipe":{"subject_rect":list(subject_rect),"text_rect":list(text_rect),
             "layers":[{"kind":"procedural_atmosphere","bounds":[0,0,width,height]},
                       {"kind":"licensed_background" if background_im is not None else "no_external_background","bounds":[0,0,width,height]},
@@ -503,12 +565,12 @@ def render_thumbnail(output, topic, title, brief, subject=None, background=None,
                       {"kind":"title_text","bounds":text_layout["bounds"],"text":title.strip(),"font":text_layout["font"],"font_size":text_layout["font_size"]}],
             "hero_placement":placement,"placement_basis":placement_basis, "lighting":lighting,
             "source_group_id":group.get("group_id"),
-            "source": "independently supplied asset" if subject_im is not None else "original nonhuman geometry",
+             "source": "independently supplied asset" if subject_im is not None else ("independently supplied background artwork" if background_im is not None else "original nonhuman geometry"),
             "editable": "rerender recipe with separate local input layers; no layered design file"},
         "mobile_previews":previews,
         "limitations":["Visual inspection at 320x180 and 160x90 remains mandatory.",
                        "Numeric font size is a proxy, not an OCR or readability verification.",
                        "Identity, rights, reference similarity and audience response are not assessed.",
-                       "Without a subject asset, abstract geometry is generic; topic-specific imagery needs an independently supplied asset.",
+                        "Default renderer is an illustrative proof. Procedural scene choice is a hypothesis; topic-specific professional imagery requires bespoke composition and appropriately sourced assets.",
                        "No synthetic people are generated; no CTR prediction is performed."]
     }

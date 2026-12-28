@@ -1,12 +1,14 @@
 # Reverse Engineer Thumbnail (RET)
 
+**Version 2 studio workflow (separate development branch).** Start with [V2-WORKFLOW.md](docs/V2-WORKFLOW.md) and [V2-ART-DIRECTION.md](docs/V2-ART-DIRECTION.md) plus the [reference playbook](docs/V2-REFERENCE-PLAYBOOK.md), then use the evidence-bound studio-plan and independent batch-quality commands. The original local three-layout renderer is retained for rapid drafts, not finished cinematic art. See [V2-EVALUATION.md](docs/V2-EVALUATION.md) for actual visual evaluation and revision criteria. Version 1 remains on main. Use the [ready-to-copy ChatGPT/Codex V2 prompt](docs/CHATGPT-V2-PROMPT.md).
+
 **Turn a large collection of reference thumbnails into evidence-backed, original new designs.** RET runs locally and is designed for coding agents such as Codex. It independently adapts the investigative architecture of [REA (Reverse Engineer Anything)](https://github.com/morluto/rea), not its software/binary analyzers.
 
 - Accepts a folder of **400–500 images**, up to 1,000 eligible inputs, or a CSV manifest with optional real public metadata.
 - Measures colors, contrast, luminance, saturation, spatial composition, edge detail, and mobile geometry.
 - Prepares numbered review sheets so a visual agent can actually inspect each reference and record observed visual regions, tags, uncertainty and coverage.
 - Discovers numerical style families and aggregates actual visual tags, with exact duplicates, candidate perceptual near-duplicates and corrupt inputs explicitly recorded.
-- Produces three original topic-specific design concepts; renders native 1280×720 drafts or 3840×2160 high-resolution candidates.
+- Plans multiple evidence-linked creative directions and retains three fast draft layouts; renders native 1280×720 drafts or 3840×2160 high-resolution candidates.
 - Uses a flexible JSON layer renderer for bespoke designs, independently sourced authentic subject imagery and original lighting/composition.
 - Retains content-addressed evidence, compares candidate measurements with reference families, and audits parent relationships and source hashes.
 
@@ -45,7 +47,9 @@ python -m ret annotations --evidence "corpus.json" --input "visual-notes.json" -
 python -m ret semantics --annotations "annotations.json" --patterns "patterns.json" --out "semantic-patterns.json"
 ```
 
-### 2. Generate an original thumbnail
+### 2. Render a rapid draft or bespoke thumbnail
+
+**V2 production:** follow [the studio workflow](docs/V2-WORKFLOW.md) and bind each bespoke compose to its studio plan and direction. The commands immediately below are retained as a V1-compatible draft workflow.
 
 Give Codex a topic, a short English caption, and, when relevant, rights-cleared authentic subject and background assets. It should choose visual mechanisms based on actual reference evidence, not reuse reference images.
 
@@ -56,7 +60,7 @@ python -m ret quality "variant-0.jpg" --evidence "corpus.json" "patterns.json" -
 python -m ret inspect "variant-0.jpg" --out "candidate-inspect.json" --preview "candidate-mobile.png"
 ```
 
-Repeat with variants 1 and 2. The 1280×720 default is a draft; choose `--width 3840` for a native high-resolution export. YouTube's [current long-form thumbnail guidance](https://support.google.com/youtube/answer/72431) recommends 3840×2160, and its [A/B tool](https://support.google.com/youtube/answer/16391400) evaluates actual watch-time share. Do not confuse a conservative 2 MiB project check with current YouTube upload limits.
+Repeat with variants 1 and 2. The 1280×720 default is a draft; choose `--width 3840` for a 3840x2160 composition export; source artwork may be enlarged, and its native dimensions and scaling are disclosed separately. YouTube's [current long-form thumbnail guidance](https://support.google.com/youtube/answer/72431) recommends 3840×2160, and its [A/B tool](https://support.google.com/youtube/answer/16391400) evaluates actual watch-time share. Do not confuse a conservative 2 MiB project check with current YouTube upload limits.
 
 For an original custom composition, use the [editable layer recipe](docs/LAYER-RECIPES.md) command:
 
@@ -70,7 +74,7 @@ One-command three-candidate generation after visual notes are available:
 python -m ret generate "Plato and the Ring of Gyges" --title "WHO ARE YOU REALLY?" --references "references" --annotations-json "visual-notes.json" --subject "assets/cleared-portrait.png" --output-dir "runs/gyges"
 ```
 
-Use a new, existing-parent path for `--output-dir`. For a computational-only or partial-review **draft**, explicitly add `--draft` (annotations may be omitted). Add `--review-sheets` to produce numbered sheets. The run manifest and render evidence distinguish draft/complete structural coverage and always mark output candidates pending actual visual/rights review. Each generated candidate retains a technical QA report and actual 320/160-pixel preview files. A successful command means candidate files were rendered, not that technical or visual checks all passed; inspect each candidate's technical_failure_count in the run manifest.
+Use a new, existing-parent path for `--output-dir`. For a computational-only or partial-review **draft**, explicitly add `--draft` (annotations may be omitted). Add `--review-sheets` to produce numbered sheets. The run manifest and render evidence distinguish draft/complete structural reference coverage; every preset render and generate output is explicitly a rapid_layout_sketch, production_ready=false, and requires the V2 studio path for serious creative delivery. Each generated candidate retains a technical QA report and actual 320/160-pixel preview files. A successful command means candidate files were rendered, not that technical or visual checks all passed; inspect each candidate's technical_failure_count in the run manifest.
 
 ### 3. Verify and improve
 
@@ -96,7 +100,7 @@ python -m ret performance --corpus "catalog-corpus.json" --out "public-view-coho
 python -m ret.mcp_server --workspace PATH_TO_YOUR_APPROVED_WORKSPACE
 ```
 
-The workspace-confined stdio adapter exposes the same bounded core primitives to compatible clients, with both MCP 2025-11-25 and 2026-07-28 flows tested locally. No global Codex settings are changed automatically. The CLI and skill work without MCP registration.
+The workspace-confined stdio adapter exposes studio-plan, compose and strict batch-quality along with the bounded inspection primitives to compatible clients, with both MCP 2025-11-25 and 2026-07-28 flows tested locally. No global Codex settings are changed automatically. The CLI and skill work without MCP registration.
 
 ## What was tested
 

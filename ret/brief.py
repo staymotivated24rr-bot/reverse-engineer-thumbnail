@@ -120,6 +120,515 @@ def _designs(topic, title, evidence_ids):
     ]
 
 
+# V2: bounded retrieval of observable mechanisms, not an aesthetic or CTR model.
+# Terms are an explicit, inspectable vocabulary; a hit is a lexical clue only.
+_STOP = {"a","an","the","and","or","to","of","in","on","it","is","are","as",
+         "by","be","you","your","how","what","why","when","with","for","from",
+         "that","this","can","could","will","should","do","does","stay","get","no","not","without",
+         "who","were","would","if","nobody","thing","change","overcome","embrace","one","new","really","make","way","best","act"}
+
+def _words(value):
+    tokens = re.findall(r"[a-z0-9]+", str(value).lower())
+    result = set()
+    for token in tokens:
+        if len(token) > 4 and token.endswith("ies"):
+            token = token[:-3] + "y"
+        elif len(token) > 4 and token.endswith("s") and not token.endswith("ss"):
+            token = token[:-1]
+        if token in {"disciplined", "disciplining"}:
+            token = "discipline"
+        if token in {"distracted", "distracting"}:
+            token = "distraction"
+        if token in {"morally", "morality"}:
+            token = "moral"
+        if token in {"invisible", "unseen"}:
+            token = "invisibility"
+        if token in {"lonely"}:
+            token = "loneliness"
+        if token in {"alone", "solitary"}:
+            token = "solitude"
+        if token not in _STOP and len(token) > 1:
+            result.add(token)
+    return result
+
+def _observable_phrase(region):
+    """Exclude short explicit negations from positive lexical retrieval.
+
+    This deliberately errs toward lower recall and is not natural-language
+    understanding. Literal notes remain untouched as evidence.
+    """
+    literal = str(region.get("literal_content", ""))
+    literal = re.sub(r"(?i)\b(?:no|without|not)\s+(?:[a-z]+[- ]+){0,2}[a-z]+", " ", literal)
+    literal = re.sub(r"(?i)\b[a-z]+\s+(?:not visible|absent|missing)\b", " ", literal)
+    positive_tags = [tag for tag in region.get("tags", [])
+                     if not tag.startswith(("no-", "without-")) and not tag.endswith("-free")]
+    return literal + " " + " ".join(positive_tags)
+
+
+_THEMES = (
+    ("gyges", "gyges invisibility invisible unseen moral ring",
+     "ring shadow hidden reflection witness choice temptation moral conscience gold",
+     "The thought experiment asks whether a person chooses right action when no one can see. Make invisibility and the moral choice distinct, not an unrelated magical ring."),
+    ("solitude", "solitude loneliness lonely solitary alone isolation",
+     "solitude loneliness isolated quiet empty chair bench window reader reading crowd companionship",
+     "Distinguish chosen, meaningful solitude from unwanted loneliness. Do not equate being alone with misery."),
+    ("attention", "attention distraction discipline focus habit productivity procrastination scroll concentration",
+     "phone notification screen work task reading book desk time control signal noise routine concentration lens",
+     "A real task competing with interruption; the ability to direct attention, not merely a decorative device."),
+    ("identity", "identity self ego consciousness personality authenticity",
+     "mirror reflection face mask portrait crowd shadow self awareness",
+     "A visible difference between how a person appears and what the story reveals."),
+    ("knowledge", "truth knowledge reality perception wisdom rationalism philosophy plato cave illusion",
+     "eye mirror light book shadow portrait question maze proof illusion image",
+     "An observable tension between what seems true and what can be understood."),
+    ("agency", "freedom control choice influence manipulation autonomy power",
+     "chains puppet hands door path choice barrier crowd clock control",
+     "A concrete moment of constraint or deliberate choice rather than generic power imagery."),
+    ("time", "time death mortality aging immortality life eternity",
+     "clock hourglass ageing stages calendar lifetime candle sand",
+     "Time or change made tangible with a specific physical event."),
+    ("emotion", "anxiety fear stress pain depression trauma emotion loneliness",
+     "face expression isolation crowd shadow hands room light calm",
+     "A relatable, specific emotional state conveyed through action and environment."),
+    ("ethics", "ethics virtue morality justice good evil courage aristotle",
+     "choice action hand person balance scale dilemma reward consequence",
+     "A meaningful action with a visible consequence rather than a moralizing icon."),
+    ("meaning", "meaning purpose nihilism existential happiness suffering desire",
+     "person isolation space path question object choice crowd emptiness",
+     "The central question made concrete by an identifiable situation."),
+)
+
+# The proposals vary in shot structure, material, depth, and visual hierarchy,
+# not merely in accent colors or a different noun in the same template.
+_MECHANISMS = (
+    ("documentary-action", "Documentary decision in motion",
+     "hand hands reading writing desk working phone laptop portrait closeup realistic photograph human face expression action gesture",
+     "A genuine human action dominates the near foreground; use a motivated over-the-shoulder or tight side angle. Keep the competing cue smaller, out of focus or just outside the action.",
+     "Tactile real-world material, skin and paper texture only from an independently rights-cleared photograph; believable practical light, directional shadow and a clear silhouette.",
+     "Short bold or restrained editorial type in an actual quiet part of the photo; do not force a giant title block.",
+     "Do not use a generic stock person posing at camera or a separate icon floating beside the photo."),
+    ("visual-dilemma", "Two competing visual worlds",
+     "split comparison mirror reflection before after opposing opposite transformation dilemma transition",
+     "Use a contrast in space, lighting or action that is physically intelligible across the canvas. Balance two visual states with a clear connecting boundary; do not require a centered divider.",
+     "Two deliberately distinct material/light states; consistent perspective or action across the transition so the opposition feels motivated.",
+     "Let the visual contrast do the explanation, and place a concise readable caption in an unused strip or corner.",
+     "Avoid a generic before/after template, a merely recolored pair of identical objects or fake data."),
+    ("object-event", "Physical metaphor with a visible event",
+     "object brain clock hourglass lens prism glass sphere device mechanism light rays energy glowing macro",
+     "Stage one unmistakable nonhuman hero undergoing an event: opening, resisting, focusing, breaking or transforming. Include visual consequence and a grounded foreground/background relationship.",
+     "Use tangible material, accurate shape, depth and physically motivated reflected light; macro focus on the actual event, not a flat floating symbol.",
+     "Choose bold compact type only where the event remains unobscured; one word may be given contrast.",
+     "Avoid an isolated icon, random particles, featureless plastic geometry or a decorative glowing orb with no narrative event."),
+    ("pattern-break", "The exception in a repeated field",
+     "crowd repeated repetition isolated outsider alone pattern break row swarm faceless many",
+     "Build a field of repeated forms or contexts with one obvious break in color, orientation or action. Use diagonal or centered repetition; the exception should be instantly legible.",
+     "Use a coherent repeating world with one intentional contrast and depth ordering. If people are present, use existing rights-cleared photos, never generated humans.",
+     "Headline may sit above the field or use a text-light design; keep the visual exception independent of words.",
+     "Avoid copying a creator's distinctive mannequin style, lineup, or exact repeated arrangement."),
+    ("scale-enclosure", "Immersive miniature-versus-world",
+     "tiny giant scale maze labyrinth tunnel depth receding perspective enclosure trap massive miniature beam",
+     "Compose a wide spatial shot with one bright, smaller focal element within a larger physical world. Use occlusion, perspective and one legible route or aperture.",
+     "Cinematic dimensional surfaces, motivated light shaft or aperture and graduated atmosphere; foreground, middle ground and background must be distinguishable.",
+     "Use small or medium high-contrast text in the existing negative space, or a deliberate text-free visual if legible.",
+     "Avoid a flat maze symbol or arbitrary cosmic scenery that does not communicate the story."),
+    ("illustrated-diagram", "Handcrafted editorial explanation",
+     "illustration illustrated sketch drawing ink paper whiteboard hand drawn painted engraving",
+     "Use an original illustrated scene with one meaningful transformation or relationship. Let visual line weight, diagram flow and imperfect paper texture organize the story.",
+     "Ink, pencil, gouache or engraved marks on textured paper, with one measured accent color. Shadows and tactile detail separate this from standard vector clip art.",
+     "Bold compact title integrated into the reading order; short annotation arrows only if semantically useful.",
+     "Avoid generic stock icons, sterile vector blocks or a reproduction of another creator's drawing."),
+    ("cinematic-light", "Atmosphere as a story contrast",
+     "spotlight rim backlight glow glowing luminous soft focus blur blurred haze mist fog bokeh shadow highlight beam",
+     "Choose one motivated dramatic source of light that separates the important visual from competing cues; include a tangible subject/action, not atmosphere alone.",
+     "Localized lens diffusion, believable shadow falloff, reflections and selective depth of field. The key subject remains sharp at small size.",
+     "Caption can occupy an existing dim or bright negative-space region; avoid text over the lighting focal point.",
+     "Do not blanket the canvas in bloom, rely on a token halo, or substitute atmospheric color for narrative meaning."),
+    ("data-graphic", "One explanatory graphic with consequence",
+     "chart graph diagram arrow pointer timer percentage labels scale tiers pyramid warning interface waveform",
+     "Make one original demonstrative graphic with a clear state change or relation, anchored in the video's actual explanation. Arrange the visual in a top-to-bottom or diagonal reading order.",
+     "Use a consistent documentary graphic system and measured edge/line weight; no fabricated percentages, timestamps, scores or claims.",
+     "Use concise headline or label hierarchy; explanatory graphics should not need tiny unreadable annotations.",
+     "Avoid fake statistics, cluttered dashboards or copying distinctive platform UI and logos."),
+    ("mixed-media", "Editorial mixed-media tableau",
+     "historical archival vintage painting artwork collage bust statue engraving parchment manuscript layered",
+     "Build an original layered tableau from independently rights-cleared authentic art or objects, one sharp hero and softer evidence fragments with deliberate perspective.",
+     "Tactile photographic paper, stone, painted surfaces or real historical texture; coherent light and restrained overlays. Verify identity of any named person.",
+     "Choose editorial serif or bold sans treatment according to visual hierarchy; caption must sit away from artifact labels.",
+     "Avoid a moodboard pasted into a thumbnail, false historical depiction or unauthorized portrait/asset reuse."),
+    ("minimal-symbol", "Minimal editorial negative-space statement",
+     "minimal negative space sparse blank plain quiet clean empty",
+     "Use purposeful empty space and an unmistakable visual event or gesture; composition may be centered, top-weighted or asymmetric instead of text-left/object-right.",
+     "A deliberately limited palette, subtle tactile material and one sharp focal edge; visual contrast must communicate without sparkle or confetti.",
+     "One concise caption, preferably integrated with the object/action; preserve mobile clarity and badge zone.",
+     "Avoid the repetitive navy gradient/amber icon formula or generic business presentation styling."),
+)
+
+_MECHANISM_CATEGORIES = {
+    "documentary-action": {"subject", "composition", "background"},
+    "visual-dilemma": {"composition", "graphics", "subject", "background"},
+    "object-event": {"subject", "graphics", "effects"},
+    "pattern-break": {"subject", "composition", "background"},
+    "scale-enclosure": {"subject", "graphics", "composition", "background"},
+    "illustrated-diagram": {"subject", "graphics", "background", "composition"},
+    "cinematic-light": {"lighting", "effects", "background", "subject"},
+    "data-graphic": {"graphics", "text", "composition"},
+    "mixed-media": {"background", "graphics", "subject", "composition"},
+    "minimal-symbol": {"composition", "background"},
+}
+_WEAK_RELATED_TERMS = {"screen", "time", "work", "control", "noise", "signal", "light", "object",
+                       "face", "eye", "hand", "hands", "room", "shadow", "portrait", "crowd",
+                       "ring", "gold", "choice", "chair", "window"}
+_AMBIGUOUS_DIRECT_TERMS = {"ring", "light", "face", "eye", "hand", "shadow", "work", "time", "screen", "oil"}
+_PRIMARY_FAMILIES = {
+    "documentary-action": "action-and-light", "cinematic-light": "action-and-light",
+    "object-event": "spatial-metaphor", "scale-enclosure": "spatial-metaphor", "pattern-break": "spatial-metaphor",
+    "visual-dilemma": "editorial-relationship", "illustrated-diagram": "editorial-relationship",
+    "data-graphic": "editorial-relationship", "mixed-media": "editorial-relationship",
+    "minimal-symbol": "editorial-relationship",
+}
+_NONPHOTO_CUES = {"cartoon", "illustrated", "illustration", "mannequin", "sketch", "doodle", "animated"}
+_ACTION_CUES = {"hand", "hands", "hold", "holds", "holding", "reading", "writing", "desk", "working", "phone", "laptop", "gesture", "posture", "action"}
+
+_ATTENTION_SCENES = {
+    "documentary-action":"A real hand moves a phone face-down while another opens a notebook under practical light; photograph the moment of choosing work.",
+    "visual-dilemma":"Contrast an interrupted writing surface with the same tangible task continuing undisturbed; show the change in action, not only colors.",
+    "object-event":"Make a physical optical lens gather scattered light into one sharp line across a page; stage the focus event with glass, texture and a visible consequence.",
+    "pattern-break":"A single clearly illuminated task surface breaks a repetitive environment of competing screens or signal cards; depict repeated objects, not synthetic people.",
+    "scale-enclosure":"A small purposeful work space or lit page sits within an oppressive environment of competing pathways; a coherent lit route makes escape legible.",
+    "illustrated-diagram":"An original hand-drawn line emerges from dense tangled marks and continues to one completed task; use tactile paper and deliberate line density.",
+    "cinematic-light":"Practical warm desk light illuminates a completed task while cool blurred interruptions remain in a separate plane; show believable light on the subject.",
+    "data-graphic":"One completed action and many interrupted signals contrast using a truthful illustrative sequence; no invented screen-time figures.",
+    "mixed-media":"A real marked book, notes, analog timer and silenced device form a coherent still life with visible change from interruption to a chosen task.",
+    "minimal-symbol":"A single marked task or physical focal beam remains sharp while competing peripheral cues recede; use quiet editorial space instead of another isolated phone icon.",
+}
+
+_GYGES_SCENES = {
+    "documentary-action": "Photograph genuine hands pausing over a small ring and an unattended object; show choice and restraint rather than an invented portrait or alleged historical scene.",
+    "visual-dilemma": "Place the same physical ring and an everyday ethical choice in two conditions: witnessed and unwitnessed, with a clear contrast in shadows or visibility.",
+    "object-event": "An original gold ring casts a tangible shadow as its owner remains absent; a small nearby object left untouched makes the question of unseen conduct legible.",
+    "pattern-break": "Repeat ordinary social cues around one conspicuous empty place where a decision could be made unobserved; separate the symbol from a false depiction of historical events.",
+    "scale-enclosure": "A tiny illuminated ring rests within a much larger shadowy space with two possible routes, expressing the moral choice rather than a generic cavern icon.",
+    "illustrated-diagram": "Use original ink illustration of one ring and two possible choices, with an open/closed witness motif. Keep each branch legible without fake statistics.",
+    "cinematic-light": "Stage a physical ring in a narrow shaft of practical light, with a sharply defined shadow and one untouched everyday object; make secrecy visible through light and occlusion.",
+    "data-graphic": "Make an original explanatory comparison: the same ethical action with and without a visible witness. Use qualitative imagery, no invented percentages.",
+    "mixed-media": "Use an independently verified rights-cleared historic portrait or bust of Plato only if relevant; juxtapose it with an original ring still life rather than pretending the ring is historical.",
+    "minimal-symbol": "Isolate a physical ring and one unmistakable shadow or absent reflection as a concise metaphor for unseen choice; leave meaningful space around the event.",
+}
+
+_SOLITUDE_SCENES = {
+    "documentary-action": "Source an authentic photograph of a lone reader or person deliberately enjoying a quiet window-side activity; show agency and calm rather than automatically depicting distress.",
+    "visual-dilemma": "Contrast a room that feels neglected with the same quiet space deliberately occupied by a meaningful activity; use warm practical light and an observable choice, not a simplistic sad-versus-happy face.",
+    "object-event": "Stage a single occupied reading place or cup beside an empty chair, with tactile evidence of intentional activity and a clear opening to the outside.",
+    "pattern-break": "A quiet occupied place breaks a monotonous repeated social environment; make its calm distinct rather than representing every lone figure as abandoned.",
+    "scale-enclosure": "Compose a broad room, bench or landscape with one genuine rights-cleared small person or tangible occupied place, using a bright open route and breathable space.",
+    "illustrated-diagram": "Create original paper or ink illustration of a quiet island of purposeful activity separated from more crowded marks; depict the difference between chosen solitude and unwanted isolation.",
+    "cinematic-light": "Warm window light falls onto a book and an occupied chair while the remaining room is gently dim; use quiet depth rather than ominous shadows alone.",
+    "data-graphic": "Use a qualitative relational diagram contrasting chosen alone time and unwanted isolation, with distinct tangible situations and no fabricated wellness statistics.",
+    "mixed-media": "Source independently rights-cleared authentic artwork or a real still life of solitary activity, using tactile paper and subtle light; avoid romanticizing distress.",
+    "minimal-symbol": "One chair, open book and quiet window light communicate purposeful solitude; leave a generous calm field and keep the real focal object sharply readable.",
+}
+
+_GENERAL_ACTION = {
+    "documentary-action": "Choose a single culturally appropriate real-world action showing the premise at its turning point; specify hand/subject/foreground interaction from the actual script.",
+    "visual-dilemma": "Show two concrete alternative states of that premise linked by one repeated setting or gesture, with a distinct narrative consequence.",
+    "object-event": "Select a tangible original nonhuman metaphor directly named or justified by the premise, and show it undergoing a meaningful physical event in a real material context.",
+    "pattern-break": "Identify a repeated behavior or setting within the premise, then show one visible exception through different orientation, placement or action.",
+    "scale-enclosure": "Identify the premise's larger environment or constraint and stage one smaller tangible subject in an intelligible spatial route, aperture or barrier.",
+    "illustrated-diagram": "Create an original paper/ink illustration of one relationship or transition explicitly described by the premise rather than using a generic diagram.",
+    "cinematic-light": "Stage a tangible subject or action central to the premise in practical directional light, with depth and a motivated revelation of its surroundings.",
+    "data-graphic": "Identify an actual qualitative sequence, comparison or relationship from the premise; make one clearly explained visual link without invented numerical claims.",
+    "mixed-media": "Identify a verified authentic object, photograph or historical artwork directly related to the premise and layer only a few relevant independent materials.",
+    "minimal-symbol": "Choose the premise's most specific tangible cue and one visible consequence; eliminate any object or decoration not necessary to explain it.",
+}
+
+def _source_context(input_records):
+    result = {}
+    for record in input_records:
+        if not isinstance(record, dict):
+            continue
+        rows = record.get("observations", {}).get("rows", [])
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get("image_analysis"), dict):
+                continue
+            sha = row["image_analysis"].get("source", {}).get("sha256")
+            if not isinstance(sha, str):
+                continue
+            label = row.get("image")
+            # Folder grouping is a user-supplied path label, not verified authorship.
+            parts = str(label).replace("\\", "/").split("/") if label else []
+            context = {"reference_label": label or None,
+                       "source_group": row.get("channel") or (parts[0] if len(parts) > 1 else None)}
+            if _nonempty(row.get("title")):
+                context["supplied_title"] = row["title"]
+            result.setdefault(sha, context)
+    return result
+
+def _style_retrieval(topic, title, input_records, notes, pattern_groups, by_hash,
+                     palette_summary, fallback_designs):
+    query = _words(topic + " " + title)
+    themes = []
+    for name, triggers, related, intent in _THEMES:
+        matched = query & _words(triggers)
+        if matched:
+            themes.append((len(matched), name, sorted(matched), intent, _words(related)))
+    themes.sort(key=lambda t: (-(t[1] == "gyges" and "gyges" in query or t[1] == "solitude" and "solitude" in query), -t[0], t[1]))
+    theme = themes[0][1] if themes else None
+    aliases = themes[0][4] if themes else set()
+    goal = themes[0][3] if themes else f"Make the concrete central promise of {topic!r} visually intelligible."
+    contexts = _source_context(input_records)
+    group_lookup = {sha: group for group in pattern_groups for sha in group["member_sha256"]}
+    note_rows = []
+    annotation_ids = {n.get("image_sha256"): n.get("evidence_ids", []) for n in notes
+                      if isinstance(n, dict) and isinstance(n.get("image_sha256"), str)}
+    for note in notes:
+        sha = note.get("image_sha256")
+        if not isinstance(sha, str) or sha not in by_hash:
+            continue
+        regions = []
+        for region in note.get("regions", []):
+            tags = region.get("tags", [])
+            words = _words(_observable_phrase(region))
+            regions.append((region, words))
+        # A split-screen composition is not evidence of a device screen.
+        topic_words = set()
+        for region, _ in regions:
+            phrase = _observable_phrase(region)
+            phrase = re.sub(r"(?i)split[- ]screen", "split composition", phrase)
+            phrase = re.sub(r"(?i)\breading\s*(?=[‘'\x22“])", "labelled ", phrase)
+            phrase = re.sub(r"(?i)\b(?:text|label|headline|caption|rectangle|button|sign|title|banner)\s+reading\b", "labelled ", phrase)
+            topic_words.update(_words(phrase))
+        direct = sorted(topic_words & query)
+        related = sorted((topic_words & aliases) - set(direct))
+        note_rows.append((sha, regions, direct, related))
+    selections = []
+    for mechanism in _MECHANISMS:
+        mid, name, vocabulary, layout, material, typography, avoid = mechanism
+        cues = _words(vocabulary)
+        matches = []
+        for sha, regions, direct, related in note_rows:
+            evidence = []
+            cue_words = set()
+            cue_tags = set()
+            topic_regions = []
+            for region, words in regions:
+                topic_hit = (words & set(direct)) | (words & set(related))
+                literal = region["literal_content"]
+                if topic_hit:
+                    topic_regions.append((sum(5 if t in direct else 1 if t in _WEAK_RELATED_TERMS else 3 for t in topic_hit), {
+                        "category": region["category"], "bbox": region["bbox"],
+                        "literal_excerpt": literal[:240], "excerpt_truncated": len(literal) > 240,
+                        "matching_tags": [], "matching_cue_words": [],
+                        "matching_topic_words": sorted(topic_hit), "role": "topic-related region",
+                    }))
+                if region["category"] not in _MECHANISM_CATEGORIES[mid]:
+                    continue
+                # Do not call any face a documentary action or any black field minimal.
+                if mid == "documentary-action" and (words & _NONPHOTO_CUES or not words & _ACTION_CUES):
+                    continue
+                if mid == "minimal-symbol" and words & {"busy", "dense", "clutter", "crowd", "overload", "many"}:
+                    continue
+                hit = words & cues
+                if not hit:
+                    continue
+                cue_words.update(hit)
+                tags = [tag for tag in region.get("tags", []) if _words(tag) & cues]
+                cue_tags.update(tags)
+                rank = 2 * len(tags) + len(hit)
+                literal = region["literal_content"]
+                evidence.append((rank, {
+                    "category": region["category"], "bbox": region["bbox"],
+                    "literal_excerpt": literal[:240], "excerpt_truncated": len(literal) > 240,
+                    "matching_tags": sorted(tags), "matching_cue_words": sorted(hit),
+                    "matching_topic_words": sorted(topic_hit), "role": "mechanism region",
+                }))
+            if not cue_words:
+                continue
+            evidence.sort(key=lambda x: (-x[0], x[1]["category"], x[1]["literal_excerpt"]))
+            selected_regions = [evidence[0][1]]
+            topic_regions.sort(key=lambda x: (-x[0], x[1]["category"], x[1]["literal_excerpt"]))
+            second = next((item for _, item in topic_regions if item["bbox"] != selected_regions[0]["bbox"]), None)
+            if second is None and len(evidence) > 1:
+                second = evidence[1][1]
+            if second is not None:
+                selected_regions.append(second)
+            strong_related = set(related) - _WEAK_RELATED_TERMS
+            meaningful_direct = set(direct) - _AMBIGUOUS_DIRECT_TERMS
+            specific_direct = bool(meaningful_direct) if theme or len(query) <= 2 else len(meaningful_direct) >= 2
+            topic_specific = specific_direct or bool(theme and strong_related)
+            score = (2 * min(3, len(cue_tags)) + min(4, len(cue_words))
+                     + (14 * min(3, len(meaningful_direct)) if specific_direct else 0)
+                     + (5 * min(4, len(strong_related)) if theme else 0)
+                     + min(3, len(set(related) & _WEAK_RELATED_TERMS)))
+            group = group_lookup.get(sha)
+            context = contexts.get(sha, {})
+            matches.append((score, {
+                "image_sha256": sha, "evidence_id": by_hash[sha]["evidence_id"],
+                "annotation_source_evidence_ids": annotation_ids.get(sha, []),
+                "source_group": context.get("source_group"),
+                "reference_label": context.get("reference_label") or by_hash[sha]["source"].get("filename"),
+                "supplied_title": context.get("supplied_title"),
+                "group_id": group["group_id"] if group else None,
+                "direct_topic_terms": direct, "related_topic_terms": related,
+                "matched_regions": selected_regions,
+                "topic_specific_evidence": topic_specific,
+                "topic_match_strength": "direct" if specific_direct else "related-specific" if theme and strong_related
+                    else "related-broad" if related or direct else "mechanism-only",
+            }))
+        if matches:
+            matches.sort(key=lambda m: (-m[0], m[1]["image_sha256"]))
+            direct_count = sum(m[1]["topic_match_strength"] == "direct" for m in matches)
+            related_count = sum(m[1]["topic_match_strength"] == "related-specific" for m in matches)
+            selections.append((mechanism, matches, direct_count, related_count))
+    # Topic-bearing visual notes decide ordering; counts alone cannot prove utility.
+    selections.sort(key=lambda s: (-int(any(m[1]["topic_specific_evidence"] for m in s[1])),
+                                  -sum(m[1]["topic_match_strength"] == "direct" for m in s[1][:3]),
+                                  -max(m[0] for m in s[1]),
+                                  -sum(m[0] for m in s[1][:3]),
+                                  -s[2], -s[3], s[0][0]))
+    # Make the primary three complementary shot structures. Keep all other
+    # supported mechanisms available for the studio plan afterwards.
+    ordered = []
+    used_families = set()
+    for selection in selections:
+        family = _PRIMARY_FAMILIES[selection[0][0]]
+        if family not in used_families:
+            ordered.append(selection)
+            used_families.add(family)
+    ordered.extend(selection for selection in selections if selection not in ordered)
+    selections = ordered
+    directions = []
+    prior_refs = set()
+    anchor_refs = set()
+    primary_groups = set()
+    for mechanism, matches, direct_count, related_count in selections:
+        mid, name, vocabulary, layout, material, typography, avoid = mechanism
+        # Prefer a different numeric family in the first three directions when
+        # supported by actual same-mechanism notes, and diversity of sources thereafter.
+        best_score, best_hit = matches[0]
+        strong = [hit for score, hit in matches if score >= best_score * .45
+                  and hit["image_sha256"] not in anchor_refs
+                  and (hit["topic_match_strength"] in {"direct", "related-specific"} or
+                       best_hit["topic_match_strength"] not in {"direct", "related-specific"})]
+        unique_matches = [hit for _, hit in matches if hit["image_sha256"] not in anchor_refs]
+        topical_unique = [hit for hit in unique_matches if hit["topic_match_strength"] in {"direct", "related-specific"}]
+        preferred = None
+        if len(directions) < 3:
+            for pool in (strong, topical_unique, unique_matches):
+                preferred = next((hit for hit in pool if hit["group_id"] is not None
+                                  and hit["group_id"] not in primary_groups), None)
+                if preferred is not None:
+                    break
+        initial = preferred or next(iter(strong or topical_unique or unique_matches), best_hit)
+        anchor_refs.add(initial["image_sha256"])
+        picked = [initial]
+        seen_sha = {initial["image_sha256"]}
+        seen_sources = {initial["source_group"]} if initial["source_group"] else set()
+        for relevant, diverse in ((True, True), (True, False), (False, True), (False, False)):
+            for _, hit in matches:
+                if hit["image_sha256"] in seen_sha or (
+                    relevant and hit["topic_match_strength"] not in {"direct", "related-specific"}
+                ) or (diverse and (hit["image_sha256"] in prior_refs or
+                    (hit["source_group"] and hit["source_group"] in seen_sources))):
+                    continue
+                picked.append(hit)
+                seen_sha.add(hit["image_sha256"])
+                if hit["source_group"]:
+                    seen_sources.add(hit["source_group"])
+                if len(picked) >= 4:
+                    break
+            if len(picked) >= 4:
+                break
+        prior_refs.update(seen_sha)
+        chosen_group = group_lookup.get(initial["image_sha256"])
+        if chosen_group and len(directions) < 3:
+            primary_groups.add(chosen_group["group_id"])
+        if theme in {"attention", "gyges", "solitude"}:
+            scene = {"attention": _ATTENTION_SCENES, "gyges": _GYGES_SCENES, "solitude": _SOLITUDE_SCENES}[theme][mid]
+        else:
+            scene = f"{goal} {_GENERAL_ACTION[mid]} Bind it to {topic!r} and verify the actual narration."
+        strength = ("direct-topic lexical overlap" if any(h["topic_match_strength"] == "direct" for h in picked)
+                    else "related visual vocabulary" if any(h["topic_match_strength"] == "related-specific" for h in picked)
+                    else "visual mechanism only")
+        adaptation = {
+            "group_id": chosen_group["group_id"] if chosen_group else None,
+            "palette_candidates": [r["hex"] for r in (chosen_group["palette_summary"] if chosen_group else palette_summary)[:4]],
+            "strongest_edge_cell": chosen_group["strongest_edge_cell"] if chosen_group else None,
+            "interpretation": "Observed candidate colors and numeric family only. Adapt to actual scene material; strongest edge is not attention, style quality or a subject location.",
+        }
+        direction = {
+            "direction_id": mid, "name": name, "visual_mechanism": mid,
+            "concept": scene, "layout": layout, "authentic_assets":
+                "Use independently rights-cleared local photographs/art for people or named subjects; create original nonhuman material from scratch. Search for the specific scene, not generic posed portraits.",
+            "lighting_palette": material, "text_proxy": typography,
+            "art_direction": {
+                "story_event": scene, "composition": layout, "material_and_light": material,
+                "typography": typography, "anti_generic": avoid,
+                "negative_space": "Choose a readable quiet region based on the shot, not a fixed left-title/right-object layout.",
+                "production_target": "A distinctive editorial scene with a visible story consequence, sharp focal hierarchy and deliberate optical depth. Review at full, 320 and 160 pixels.",
+            },
+            "reference_hits": picked,
+            "reference_adaptation": adaptation,
+            "evidence_ids_for_review": [hit["evidence_id"] for hit in picked],
+            "retrieval_status": strength,
+            "topic_specific_evidence": any(h["topic_specific_evidence"] for h in picked),
+            "mechanism_match_image_count": len(matches),
+            "direct_topic_match_image_count": direct_count,
+            "related_topic_match_image_count": related_count,
+            "status": "original proposal derived from supplied visual notes; not a measured aesthetic or performance prediction",
+            "mobile_verification": fallback_designs[0]["mobile_verification"].copy(),
+            "production_rules": fallback_designs[0]["production_rules"].copy(),
+        }
+        # Optional specific renderer preset is a hypothesis, not a forced style.
+        if mid == "object-event" and theme == "time":
+            direction["art_direction"]["scene_preset"] = "hourglass"
+        elif mid == "scale-enclosure" and theme == "knowledge" and "cave" in query:
+            direction["art_direction"]["scene_preset"] = "cavern"
+        directions.append(direction)
+    # Three primary directions retain the caller's original cardinality; when
+    # evidence is sparse, generic fallbacks are visibly labeled unsupported.
+    concepts = [dict(item) for item in directions[:3]]
+    fallback = [dict(item) for item in fallback_designs]
+    for item in fallback:
+        item["direction_id"] = "unmatched-" + re.sub(r"[^a-z0-9]+", "-", item["name"].lower()).strip("-")
+        item["visual_mechanism"] = "unmatched-hypothesis"
+        item["retrieval_status"] = "no matched supplied regions; generic hypothesis"
+        item["reference_hits"] = []
+        item["topic_specific_evidence"] = False
+        item["evidence_ids_for_review"] = []
+        item["art_direction"] = {
+            "story_event": "No sufficiently matched supplied visual region. Inspect the real topic and gather visual evidence before selecting an asset.",
+            "anti_generic": "This is an unqualified starting hypothesis, not a reference-driven design.",
+        }
+    for item in fallback:
+        if len(concepts) >= 3:
+            break
+        unused = next((g for g in pattern_groups if g["group_id"] not in primary_groups), None)
+        if unused:
+            primary_groups.add(unused["group_id"])
+        item["reference_adaptation"] = {
+            "group_id": unused["group_id"] if unused else None,
+            "palette_candidates": [r["hex"] for r in (unused["palette_summary"] if unused else palette_summary)[:4]],
+            "strongest_edge_cell": unused["strongest_edge_cell"] if unused else None,
+            "interpretation": "Numeric-only fallback; no visual mechanism match established.",
+        }
+        concepts.append(item)
+    return concepts, directions, {
+        "query_terms": sorted(query), "theme": theme,
+        "theme_trigger_terms": themes[0][2] if themes else [],
+        "related_terms_as_hypotheses": sorted(aliases),
+        "annotated_images_available_for_retrieval": len(note_rows),
+        "mechanisms_with_supplied_visual_matches": len(directions),
+        "topic_specific_direction_count": sum(d["topic_specific_evidence"] for d in directions),
+        "method": "Deterministic lexical matching of supplied literal regions/tags; not semantic AI, performance or visual similarity. Direct and related terms are reported separately; missing tags stay unknown.",
+        "limitations": ["Source folder labels are supplied context, not verified channel identity.",
+                        "Each proposal is an original design hypothesis; do not reproduce reference compositions, people, artwork or lettering.",
+                        "All actual visual notes are retained separately with coverage; retrieved hits are a small design aid, not a reduced reviewed corpus."],
+    }
+
+
+
 def build_brief(records: list[dict], topic: str, title: str,
                 annotations: list[dict] | None = None) -> dict:
     """Build an evidence-separated, reference-only original production brief.
@@ -319,16 +828,10 @@ def build_brief(records: list[dict], topic: str, title: str,
                     tags.add("glow")
             optical_images.update(tags)
         pattern_groups.append({"group_id":group["group_id"],"population":group["population"],"member_sha256":group["member_sha256"],"representative_sha256":group["representative_sha256"],"palette_summary":cluster_palette,"feature_summary":group["feature_summary"],"strongest_edge_cell":[strong//3,strong%3] if strong is not None else None,"annotation_layout":placements,"annotation_image_count":len(group_notes),"optical_literal_tag_images":dict(optical_images)})
-    top_colors = [row["hex"] for row in palette_summary[:3]]
-    common_focal = focal_regions.most_common(1)
-    for index, concept in enumerate(designs):
-        group=pattern_groups[index%len(pattern_groups)] if pattern_groups else None
-        concept["reference_adaptation"] = {
-            "group_id":group["group_id"] if group else None,
-            "palette_candidates": [row["hex"] for row in group["palette_summary"][:3]] if group else top_colors,
-            "strongest_edge_cell": group["strongest_edge_cell"] if group else (list(common_focal[0][0]) if common_focal else None),
-            "interpretation": "Use these observed pixel patterns as inspiration, not a copied composition. The strongest edge is not a semantic subject or attention measure. Preserve contrast and adapt colors to the actual topic.",
-        }
+    designs, creative_directions, style_retrieval = _style_retrieval(
+        topic.strip(), title.strip(), input_records, notes, pattern_groups,
+        by_hash, palette_summary, designs,
+    )
     return {
         "topic": topic.strip(),
         "title": title.strip(),
@@ -350,6 +853,8 @@ def build_brief(records: list[dict], topic: str, title: str,
             "Test the proposed layouts with and without brief original text; choose readable, accurate visual communication."
         ],
         "concepts": designs,
+        "creative_directions": creative_directions,
+        "style_retrieval": style_retrieval,
         "sources": [{"evidence_id": eid, "operation": r["operation"],
                      "source": r["source"], "limitations": r["limitations"]}
                     for eid, r in by_id.items()],
