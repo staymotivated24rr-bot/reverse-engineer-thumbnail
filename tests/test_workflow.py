@@ -1,0 +1,231 @@
+"""Independent full CLI chain tests with synthetic image and visual-tag fixtures.
+
+Checks structural/byte evidence, never actual CTR, art quality or a true independent
+visual reviewer. No external sources, upload, paid requests or real people.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from PIL import Image, ImageDraw
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+class WorkflowTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.refs = self.root / "fixture refs"
+        self.assets = self.root / "separate production assets"
+        self.refs.mkdir()
+        self.assets.mkdir()
+        self.topic = "Choices and consequences"
+        self.title = "Who makes your choices?"
+        self.source_files = []
+        self.notes = []
+        colors = [("#10212b", "#e9ac67"), ("#372351", "#68dacf"),
+                  ("#f6eac4", "#173c2d"), ("#191016", "#b8376c")]
+        # Known by construction: two ring outlines and two triangles, all distinct.
+        # Annotations describe the synthetic fixtures, not a real independent review.
+        for index, (bg, fg) in enumerate(colors):
+            path = self.refs / f"source-{index}.png"
+            im = Image.new("RGB", (320,180), bg)
+            d = ImageDraw.Draw(im)
+            if index < 2:
+                d.ellipse((40,42,136,138), outline=fg, width=10)
+                content, tags = "A colored outline ring sits at left.", ["outline-ring", "subject-left"]
+                bbox = [.125,.233,.3,.534]
+            else:
+                d.polygon([(220,30),(165,140),(275,140)], fill=fg)
+                content, tags = "A filled triangle sits at right.", ["filled-triangle", "subject-right"]
+                bbox = [.515,.166,.345,.613]
+            im.save(path)
+            self.source_files.append(path)
+            self.notes.append({"image_sha256": self.sha(path), "regions": [
+                {"bbox": bbox, "category":"subject", "literal_content":content,
+                 "tags": tags}], "unknown":["By-construction synthetic annotation fixture, not an independent review."]})
+        self.notes_path = self.root / "notes.json"
+        self.write(self.notes_path,self.notes)
+        # Deliberately independent subject, original synthetic graphic, no humans.
+        self.subject = self.assets / "new-hexagon.png"
+        im = Image.new("RGBA",(700,700),(0,0,0,0))
+        d = ImageDraw.Draw(im)
+        d.polygon([(350,50),(610,200),(610,500),(350,650),(90,500),(90,200)],
+                  fill="#deb44a", outline="#85501e", width=18)
+        d.ellipse((220,220,480,480),fill="#502442")
+        im.save(self.subject)
+
+    @staticmethod
+    def sha(path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    @staticmethod
+    def read(path):
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    @staticmethod
+    def write(path,data):
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        return path
+
+    def cli(self,*args,ok=True):
+        r = subprocess.run([sys.executable,"-B","-m","ret",*map(str,args)],
+                           cwd=REPO,capture_output=True,encoding="utf-8",errors="replace",timeout=180)
+        if ok:
+            self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+            return json.loads(r.stdout)
+        self.assertNotEqual(r.returncode,0,r.stdout+r.stderr)
+        return r
+
+    def evidence(self, name, *args):
+        target = self.root / (name+".json")
+        self.cli(*args,"--out",target)
+        self.cli("verify",target)
+        return target,self.read(target)
+
+    def check_render(self, image, record, width):
+        with Image.open(image) as im:
+            self.assertEqual(im.size,(width,width*9//16))
+            self.assertEqual(im.format,"JPEG")
+        self.cli("verify",record)
+        result = self.read(record)
+        self.assertEqual(result["source"]["output_sha256"],self.sha(image))
+        self.assertEqual(result["observations"]["width"],width)
+        self.assertEqual(result["observations"]["height"],width*9//16)
+        self.assertTrue(result["observations"]["asset_records"])
+        return result
+
+    def recipe(self,width=3840):
+        return {"topic":self.topic,"title":self.title,"width":width,"base":"#121628",
+                "layers":[
+                    {"type":"gradient","mode":"radial","start":"#35476a","end":"#0b0d17","center":[.3,.45]},
+                    {"type":"glow","bbox":[.48,.1,.46,.7],"color":"#d7aa5270","blur":.09},
+                    {"type":"image","path":self.subject.name,"role":"subject","fit":"contain",
+                     "bbox":[.54,.13,.38,.68],"rights":{"source":"Original synthetic fixture generated by this test","license":"Test-owned original pixels only"}},
+                    {"type":"rectangle","bbox":[.045,.18,.43,.53],"color":"#0b102bbb","opacity":.7},
+                    {"type":"text","bbox":[.075,.21,.36,.44],"text":"WHO CHOOSES?",
+                     "size":.115,"min_size":.07,"stroke":.002,"align":"left","color":"#fff8e7"},
+                    {"type":"vignette","color":"#00000050","opacity":.35},
+                ]}
+
+    def test_full_evidence_chain_and_source_tampering(self):
+        corpus,co = self.evidence("corpus","corpus",self.refs)
+        self.assertEqual(co["observations"]["aggregate"]["unique_image_count"],4)
+        pat,pa = self.evidence("patterns","patterns","--evidence",corpus,"--groups",3)
+        self.assertEqual(pa["observations"]["unique_image_count"],4)
+        self.assertEqual(sum(g["population"] for g in pa["observations"]["groups"]),4)
+
+        dedup,de = self.evidence("dedup","dedup","--evidence",corpus)
+        self.assertEqual(de["observations"]["coverage"]["image_occurrence_count"],4)
+        self.assertEqual(de["observations"]["coverage"]["distinct_declared_source_sha256_count"],4)
+        self.assertEqual(de["observations"]["exact_duplicate_groups"],[])
+
+        ann,an = self.evidence("annotations","annotations","--evidence",corpus,"--input",self.notes_path)
+        self.assertTrue(an["observations"]["complete"])
+        self.assertEqual(an["observations"]["reviewed_image_count"],4)
+        sem,se = self.evidence("semantics","semantics","--annotations",ann,"--patterns",pat)
+        tags={x["tag"]:x for x in se["observations"]["tag_mentions"]}
+        self.assertEqual(tags["outline-ring"]["mention_count"],2)
+        self.assertEqual(tags["filled-triangle"]["mention_count"],2)
+        self.assertEqual(se["observations"]["eligible_unique_image_count"],4)
+        self.assertEqual(se["parents"],[an["evidence_id"],pa["evidence_id"]])
+
+        # Semantics report remains a verified sibling diagnostic. The original
+        # annotation notes and patterns are linked directly to the creative brief.
+        brief,br = self.evidence("brief","brief",self.topic,"--title",self.title,
+                                 "--evidence",corpus,pat,"--annotations",ann)
+        self.assertEqual(len(br["observations"]["concepts"]),3)
+        self.assertEqual(len(br["observations"]["supplied_visual_annotations"]),4)
+
+        # Folder mode has no public views or age metadata and cannot make up CTR.
+        performance,pe = self.evidence("performance","performance","--corpus",corpus,
+                                      "--patterns",pat,"--annotations",ann)
+        self.assertEqual(pe["observations"]["status"],"no usable metadata")
+        self.assertEqual(pe["observations"]["eligible_unique_video_count"],0)
+        self.assertEqual(pe["observations"]["strata"],[])
+
+        recipe = self.write(self.root/"recipe.json",self.recipe())
+        jpg,render = self.root/"composed.jpg",self.root/"composed-record.json"
+        self.cli("compose",recipe,"--brief",brief,"--asset-root",self.assets,"--out",jpg,"--record",render)
+        rr=self.check_render(jpg,render,3840)
+        self.assertEqual(rr["source"]["recipe_sha256"],self.sha(recipe))
+        self.assertEqual(len(rr["observations"]["layers"]),6)
+        self.assertEqual(rr["observations"]["text"]["text"],"WHO CHOOSES?")
+        self.assertEqual(rr["parents"],[br["evidence_id"]])
+        self.assertEqual(next(iter(rr["observations"]["asset_records"].values()))["sha256"],self.sha(self.subject))
+
+        q,qa=self.evidence("quality","quality",jpg,"--evidence",corpus,pat,brief,"--render-record",render)
+        self.assertEqual(qa["observations"]["render_binding"]["status"],"bound")
+        self.assertEqual(qa["observations"]["candidate"]["source"]["width"],3840)
+        self.assertEqual(qa["observations"]["candidate"]["source"]["height"],2160)
+        self.assertEqual(qa["observations"]["technical_failure_count"],0)
+        self.assertTrue(any(c["status"]=="unknown" for c in qa["observations"]["manual_checks"]))
+
+        failed_quality=self.root/"failed-quality.json"
+        response=self.cli("quality",self.source_files[0],"--evidence",corpus,"--render-record",render,
+                          "--out",failed_quality,ok=False)
+        self.assertEqual(response.returncode,2)
+        self.cli("verify",failed_quality)
+        fqa=self.read(failed_quality)["observations"]
+        self.assertGreater(fqa["technical_failure_count"],0)
+        self.assertEqual(fqa["render_binding"]["status"],"hash mismatch")
+
+        # Also exercise the standalone native-width renderer, not merely compose.
+        second,second_record=self.root/"standalone4k.jpg",self.root/"standalone4k.json"
+        self.cli("render",self.topic,"--title",self.title,"--brief",brief,"--subject",self.subject,
+                 "--width",3840,"--out",second,"--record",second_record)
+        self.check_render(second,second_record,3840)
+
+        sources=self.source_files+[self.notes_path,self.subject,recipe,jpg]
+        source_map=self.write(self.root/"source-map.json",{self.sha(p):str(p) for p in sources})
+        graph=[corpus,pat,dedup,ann,sem,brief,performance,render,q]
+        audit,au=self.evidence("audit","audit","--evidence",*graph,"--source-map",source_map)
+        observed=au["observations"]
+        self.assertTrue(observed["graph_complete"],observed["record_issues"])
+        self.assertTrue(observed["annotation_coverage_complete"])
+        self.assertTrue(observed["source_verification_complete"],observed["source_checks"])
+        self.assertTrue(observed["quality_technical_checks_clear"])
+        self.assertFalse(observed["ready_for_publish"])
+
+        stale_sha=self.sha(self.subject)
+        Image.new("RGBA",(700,700),"#ffffff").save(self.subject)
+        stale,st=self.evidence("audit-stale","audit","--evidence",*graph,"--source-map",source_map)
+        self.assertFalse(st["observations"]["source_verification_complete"])
+        self.assertEqual(st["observations"]["status"],"partial")
+        self.assertTrue(any(check["expected_sha256"]==stale_sha and check["status"]=="stale"
+                            for check in st["observations"]["source_checks"]))
+
+        forged=deepcopy(qa)
+        forged["observations"]["technical_failure_count"]=99
+        altered=self.write(self.root/"tampered-quality.json",forged)
+        self.cli("verify",altered,ok=False)
+        missing_audit=self.root/"tampered-audit.json"
+        self.cli("audit","--evidence",*graph[:-1],altered,"--out",missing_audit,ok=False)
+        self.assertFalse(missing_audit.exists())
+
+        # Script guard: not a full language classifier, but reject Devanagari.
+        invalid=self.recipe(width=1280)
+        invalid["layers"][4]["text"]="\u0915\u094c\u0928"
+        invalid_json=self.write(self.root/"invalid-recipe.json",invalid)
+        invalid_image=self.root/"invalid.jpg"
+        resp=self.cli("compose",invalid_json,"--brief",brief,"--asset-root",self.assets,
+                      "--out",invalid_image,"--record",self.root/"invalid-record.json",ok=False)
+        self.assertIn("english",resp.stderr.lower())
+        self.assertFalse(invalid_image.exists())
+        wrong_brief=self.root/"wrong-brief.json"
+        self.cli("brief",self.topic,"--title","\u0915\u094c\u0928","--evidence",corpus,
+                 "--out",wrong_brief,ok=False)
+        self.assertFalse(wrong_brief.exists())
+
+
+if __name__=="__main__":
+    unittest.main()
